@@ -1,0 +1,13 @@
+
+@sql/grants/10_cpu_metrics.sql       
+@sql/grants/20_memory_metrics.sql        
+
+@sql/grants/30_storage_metrics.sql
+
+
+
+Para borrar todo
+
+ @sql/utils/99_drop_objects.sql   
+
+  @sql/utils/00_drop.sql   

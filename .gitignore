@@ -1,0 +1,11 @@
+# Ignorar entornos virtuales
+.venv/
+venv/
+
+# Ignorar credenciales
+.env
+
+# Archivos temporales / caché
+__pycache__/
+*.pyc
+*.pyo
