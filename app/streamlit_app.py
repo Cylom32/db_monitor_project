@@ -15,6 +15,14 @@ from app.ui.charts import (
     temp_bar_chart,
     memory_donut_chart
 )
+from app.metrics.backup import (
+    get_last_backup,
+    get_backup_summary_7d,
+    get_invalid_objects,
+    get_broken_dependencies,
+)
+from app.ui.charts import backup_status_bar
+
 
 from app.config import REFRESH_SECONDS
 
@@ -213,3 +221,63 @@ with st.expander("📂 Ver detalle por datafile"):
         )
     except Exception as e:
         st.warning(f"No fue posible leer DBA_DATA_FILES: {e}")
+
+st.divider()
+st.header("🛡️ Backups & Salud del Esquema")
+
+# ---- Backups
+try:
+    last_bk = get_last_backup()
+    sum_bk  = get_backup_summary_7d()
+except Exception as e:
+    last_bk, sum_bk = pd.DataFrame(), pd.DataFrame()
+    st.warning(f"No fue posible consultar métricas de backup: {e}")
+
+colA, colB = st.columns([1, 2])
+
+with colA:
+    st.subheader("Último backup")
+    if not last_bk.empty:
+        r = last_bk.iloc[0]
+        st.metric("Status", r.get("status", "N/A"))
+        st.metric("Tipo", r.get("input_type", "N/A"))
+        st.metric("Duración (min)", f'{r.get("elapsed_min", 0):.2f}')
+        st.metric("Tamaño (MB)", f'{r.get("output_mb", 0):.2f}')
+        with st.expander("Detalle"):
+            st.dataframe(last_bk, use_container_width=True, height=180)
+    else:
+        st.info("Sin registros en V$RMAN_BACKUP_JOB_DETAILS.")
+
+with colB:
+    st.subheader("Jobs últimos 7 días")
+    if not sum_bk.empty:
+        st.altair_chart(backup_status_bar(sum_bk), use_container_width=True)
+        st.dataframe(sum_bk, use_container_width=True, height=180)
+    else:
+        st.info("No hay jobs en los últimos 7 días.")
+
+# ---- Objetos inválidos / dependencias rotas
+try:
+    inv_df = get_invalid_objects()
+    brk_df = get_broken_dependencies()
+except Exception as e:
+    inv_df, brk_df = pd.DataFrame(), pd.DataFrame()
+    st.warning(f"No fue posible consultar objetos inválidos/dependencias: {e}")
+
+col1, col2 = st.columns(2)
+with col1:
+    st.subheader("Objetos inválidos")
+    st.metric("Total", len(inv_df))
+    if not inv_df.empty:
+        st.dataframe(inv_df, use_container_width=True, height=220)
+    else:
+        st.success("No se encontraron objetos inválidos 🎉")
+
+with col2:
+    st.subheader("Dependencias/sinónimos rotos")
+    st.metric("Total", len(brk_df))
+    if not brk_df.empty:
+        st.dataframe(brk_df, use_container_width=True, height=220)
+    else:
+        st.success("No se encontraron dependencias rotas 🎉")
+

@@ -1,13 +1,53 @@
 -- ============================================================================
 -- 00_create_role_and_grants.sql
--- Ejecutar como SYS o SYSTEM en la PDB (ej: XEPDB1)
--- Recomendado: verificar que estás en la PDB correcta:
---   SHOW CON_NAME;
---   -- Si estás en CDB$ROOT, cambiar:
---   -- ALTER SESSION SET CONTAINER = XEPDB1;
+-- Crea:
+--   1) Usuario COMÚN C##MONITOR_USER en CDB$ROOT (para métricas de RMAN/backup)
+--   2) Rol + usuario local MONITOR_USER en la PDB (ej. XEPDB1) para el resto
+-- Ejecutar como SYS AS SYSDBA (da igual si entras por XEPDB1 o por XE).
 -- ============================================================================
+
 SET SERVEROUTPUT ON
-PROMPT Creando rol y usuario de monitoreo...
+PROMPT Iniciando provision de usuarios/roles de monitoreo...
+
+-- Guardamos el contenedor actual (PDB o ROOT) para volver luego
+COLUMN ORIG_PDB NEW_VALUE ORIG_PDB;
+SELECT sys_context('USERENV','CON_NAME') AS ORIG_PDB FROM dual;
+
+PROMPT Contenedor actual: &ORIG_PDB
+
+-- ============================================================================
+-- [A] Crear usuario COMÚN en el ROOT: C##MONITOR_USER
+-- ============================================================================
+PROMPT Cambiando a CDB$ROOT para crear C##MONITOR_USER...
+ALTER SESSION SET CONTAINER = CDB$ROOT;
+
+BEGIN
+   EXECUTE IMMEDIATE 'DROP USER C##MONITOR_USER CASCADE';
+EXCEPTION
+   WHEN OTHERS THEN
+      IF SQLCODE != -1918 THEN -- ORA-01918: user does not exist
+         RAISE;
+      END IF;
+END;
+/
+CREATE USER C##MONITOR_USER IDENTIFIED BY "MoniLab_2025!" CONTAINER=ALL;
+
+-- Sesión + permisos de solo lectura a diccionario/catálogos
+GRANT CREATE SESSION TO C##MONITOR_USER CONTAINER=ALL;
+GRANT SELECT_CATALOG_ROLE TO C##MONITOR_USER CONTAINER=ALL;
+
+-- Explícito para RMAN backup jobs (por si XE limita el rol)
+GRANT SELECT ON SYS.V_$RMAN_BACKUP_JOB_DETAILS TO C##MONITOR_USER CONTAINER=ALL;
+
+PROMPT Usuario comun C##MONITOR_USER creado en ROOT.
+
+-- ============================================================================
+-- [B] Volver al contenedor original y crear ROL + USUARIO local
+-- ============================================================================
+PROMPT Volviendo a contenedor original: &ORIG_PDB
+ALTER SESSION SET CONTAINER = &ORIG_PDB;
+
+PROMPT Creando rol y usuario local de monitoreo...
 
 -- --------------------------------------------------------------------------
 -- Drop & Create ROLE
@@ -24,7 +64,7 @@ END;
 CREATE ROLE MONITOR_ROLE;
 
 -- --------------------------------------------------------------------------
--- Drop & Create USER
+-- Drop & Create USER (local)
 -- --------------------------------------------------------------------------
 BEGIN
    EXECUTE IMMEDIATE 'DROP USER MONITOR_USER CASCADE';
@@ -40,12 +80,10 @@ CREATE USER MONITOR_USER IDENTIFIED BY "MoniLab_2025!"
   TEMPORARY TABLESPACE TEMP
   QUOTA 50M ON USERS;
 
--- Necesario para poder iniciar sesión
 GRANT CREATE SESSION TO MONITOR_USER;
 
 -- --------------------------------------------------------------------------
--- GRANTs al ROL (centralizamos permisos aquí)
--- Nota: para vistas V$..., el objeto real es SYS.V_$...
+-- GRANTs al ROL (granulares)
 -- --------------------------------------------------------------------------
 
 -- CPU / Métricas
@@ -76,48 +114,50 @@ GRANT SELECT ON SYS.V_$PROCESS        TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$RESOURCE_LIMIT TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$INSTANCE       TO MONITOR_ROLE;
 
--- Top SQL (consultas costosas)
+-- Top SQL
 GRANT SELECT ON SYS.V_$SQL            TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$SQLAREA        TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$SQLSTATS       TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$SQLTEXT        TO MONITOR_ROLE;
--- (Opcional para histórico AWR, si lo vas a usar)
--- GRANT SELECT ON SYS.DBA_HIST_SQLSTAT TO MONITOR_ROLE;
+-- GRANT SELECT ON SYS.DBA_HIST_SQLSTAT TO MONITOR_ROLE; -- opcional
 
--- Auditoría de backups (RMAN sin catálogo)
+-- Auditoría de backups (si deseas consultar desde la PDB también)
 GRANT SELECT ON SYS.V_$BACKUP_SET      TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$BACKUP_PIECE    TO MONITOR_ROLE;
 GRANT SELECT ON SYS.V_$BACKUP_DATAFILE TO MONITOR_ROLE;
+GRANT SELECT ON SYS.V_$RMAN_BACKUP_JOB_DETAILS TO MONITOR_ROLE;
 
--- Objetos inválidos
-GRANT SELECT ON SYS.DBA_OBJECTS        TO MONITOR_ROLE;
+-- Objetos inválidos / dependencias
+GRANT SELECT ON SYS.DBA_OBJECTS         TO MONITOR_ROLE;
+GRANT SELECT ON SYS.DBA_INVALID_OBJECTS TO MONITOR_ROLE;
+GRANT SELECT ON SYS.DBA_DEPENDENCIES    TO MONITOR_ROLE;
+GRANT SELECT ON SYS.DBA_ERRORS          TO MONITOR_ROLE;
+GRANT SELECT ON SYS.DBA_SYNONYMS        TO MONITOR_ROLE;
 
 -- Mantenimiento rápido
-GRANT EXECUTE ON SYS.DBMS_STATS        TO MONITOR_ROLE;  -- gather_schema_stats
-GRANT EXECUTE ON SYS.UTL_RECOMP        TO MONITOR_ROLE;  -- recompilar inválidos
-GRANT EXECUTE ON SYS.DBMS_UTILITY      TO MONITOR_ROLE;  -- compile_schema
+GRANT EXECUTE ON SYS.DBMS_STATS   TO MONITOR_ROLE;
+GRANT EXECUTE ON SYS.UTL_RECOMP   TO MONITOR_ROLE;
+GRANT EXECUTE ON SYS.DBMS_UTILITY TO MONITOR_ROLE;
 
 -- --------------------------------------------------------------------------
--- Asignar el rol al usuario
+-- Asignar el rol al usuario local
 -- --------------------------------------------------------------------------
 GRANT MONITOR_ROLE TO MONITOR_USER;
 ALTER USER MONITOR_USER DEFAULT ROLE ALL;
 
-PROMPT Usuario y rol creados y configurados correctamente.
+PROMPT Usuario local MONITOR_USER y rol MONITOR_ROLE creados en &ORIG_PDB.
+PROMPT Provision completada.
 
 -- --------------------------------------------------------------------------
--- (Opcional) Alternativa rápida: en lugar de los GRANTs granulares de arriba,
--- podrías usar:
---   GRANT SELECT_CATALOG_ROLE TO MONITOR_USER;
--- y mantener sólo los EXECUTE (DBMS_STATS/UTL_RECOMP/DBMS_UTILITY).
--- Se deja comentado para entornos donde acepten el rol global de solo lectura.
+-- (Opcional) Alternativa: SELECT_CATALOG_ROLE para MONITOR_USER
 -- --------------------------------------------------------------------------
 -- GRANT SELECT_CATALOG_ROLE TO MONITOR_USER;
 
 -- --------------------------------------------------------------------------
--- Verificación rápida (ejecutar como MONITOR_USER)
+-- Verificación rápida
 -- --------------------------------------------------------------------------
+-- SELECT sys_context('USERENV','CON_NAME') FROM dual;
 -- SELECT COUNT(*) FROM dba_tablespace_usage_metrics;
--- SELECT tablespace_name, SUM(bytes_used), SUM(bytes_free) FROM v$temp_space_header GROUP BY tablespace_name;
--- SELECT COUNT(*) FROM v$sql WHERE ROWNUM <= 1;
 -- SELECT COUNT(*) FROM dba_objects WHERE status = 'INVALID';
+
+EXIT;

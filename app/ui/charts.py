@@ -96,3 +96,16 @@ def memory_donut_chart(mem_df):
         )
         .properties(height=300, width=300)
     )
+
+def backup_status_bar(summary_df):
+    import altair as alt
+    return (
+        alt.Chart(summary_df)
+        .mark_bar()
+        .encode(
+            x=alt.X("jobs:Q", title="Jobs (7 días)"),
+            y=alt.Y("status:N", sort="-x", title="Estado"),
+            tooltip=["status:N", "jobs:Q", "avg_minutes:Q"]
+        )
+        .properties(height=160)
+    )
