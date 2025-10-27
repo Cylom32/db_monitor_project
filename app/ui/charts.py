@@ -109,3 +109,21 @@ def backup_status_bar(summary_df):
         )
         .properties(height=160)
     )
+
+def topsql_bar_chart(df: pd.DataFrame, metric_col: str):
+    if df is None or df.empty or metric_col not in df.columns:
+        return None
+    base = alt.Chart(df).mark_bar().encode(
+        x=alt.X(f"{metric_col}:Q", title=metric_col),
+        y=alt.Y("sql_id:N", sort="-x", title="SQL_ID"),
+        tooltip=[
+            "sql_id:N","parsing_schema_name:N","module:N",
+            "executions:Q","cpu_time_s:Q","elapsed_time_s:Q",
+            "elapsed_per_exec_s:Q","cpu_per_exec_s:Q",
+            "buffer_gets:Q","disk_reads:Q","rows_processed:Q","last_active_time:T"
+        ]
+    )
+    text = base.mark_text(align="left", dx=3).encode(
+        text=alt.Text(f"{metric_col}:Q", format=".2f")
+    )
+    return (base + text).properties(height=220)

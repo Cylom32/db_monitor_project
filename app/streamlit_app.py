@@ -23,8 +23,16 @@ from app.metrics.backup import (
 )
 from app.ui.charts import backup_status_bar
 
-
 from app.config import REFRESH_SECONDS
+
+from app.metrics.top_sql import get_top5_by_cpu, get_top5_by_elapsed
+
+from app.ui.charts import topsql_bar_chart
+
+from app.metrics.stats import (
+    gather_schema_stats,
+    get_schema_stats_status
+)
 
 # ========================
 # UI base
@@ -280,4 +288,92 @@ with col2:
         st.dataframe(brk_df, use_container_width=True, height=220)
     else:
         st.success("No se encontraron dependencias rotas 🎉")
+
+# ---- Consultas mas costosas
+
+with st.expander("Top consultas costosas (CPU / Tiempo)", expanded=True):
+    colf1, colf2, colf3 = st.columns([1,1,1])
+    metric = colf1.radio("Métrica", ["CPU", "Tiempo (elapsed)"], horizontal=True)
+    schema = colf2.text_input("Filtrar por Schema (opcional)", value="")
+    module = colf3.text_input("Filtrar por Module (opcional)", value="")
+    schema = schema or None
+    module = module or None
+
+try:
+    if metric.startswith("CPU"):
+        df = get_top5_by_cpu(schema, module)
+        mcol = "cpu_time_s"
+    else:
+        df = get_top5_by_elapsed(schema, module)
+        mcol = "elapsed_time_s"
+
+    # Indicadores
+    left, mid, right = st.columns(3)
+    total_top5 = float(df[mcol].sum()) if not df.empty else 0.0
+    top1 = df.iloc[0] if not df.empty else None
+    left.metric("Suma Top 5 (s)", f"{total_top5:,.2f}")
+    if top1 is not None:
+        mid.metric("SQL_ID más costoso", f"{top1['sql_id']}")
+        right.metric("Execs (Top 1)", f"{int(top1['executions'])}")
+
+    # Tabla
+    st.dataframe(
+        df[["sql_id","parsing_schema_name","module","executions",
+            "cpu_time_s","elapsed_time_s","elapsed_per_exec_s",
+            "cpu_per_exec_s","last_active_time","sql_text"]],
+        use_container_width=True
+    )
+
+    chart = topsql_bar_chart(df, mcol)
+    if chart is not None:
+        st.altair_chart(chart, use_container_width=True)
+
+except Exception as e:
+    st.warning(f"No se pudo cargar el Top 5: {e}")
+
+
+# --- Mantenimiento: Recalcular estadísticas (DBMS_STATS) ---
+with st.expander("Mantenimiento: Recalcular estadísticas (DBMS_STATS)", expanded=False):
+    st.subheader("Por schema")
+
+    # Entradas
+    st.text_input("Schema", key="stats_schema")
+    st.checkbox("CASCADE (incluir índices)", value=True, key="stats_schema_cascade")
+
+    # Mensaje persistente previo (si existe)
+    if st.session_state.get("schema_success_msg"):
+        st.success(st.session_state.schema_success_msg)
+        if st.button("Ocultar mensaje de éxito", key="btn_hide_schema_msg"):
+            st.session_state.schema_success_msg = ""
+            st.session_state.schema_last_df = None
+            st.experimental_rerun()
+
+    # Botón principal
+    if st.button("Recalcular estadísticas del schema", key="btn_schema_stats"):
+        schema_name = (st.session_state.get("stats_schema") or "").strip()
+        cascade = bool(st.session_state.get("stats_schema_cascade", True))
+
+        if not schema_name:
+            st.warning("⚠️ Debes ingresar el nombre del schema.")
+        else:
+            try:
+                gather_schema_stats(schema_name, cascade)
+                st.session_state.schema_success_msg = (
+                    f"✅ Estadísticas recalculadas correctamente para el esquema {schema_name}."
+                )
+                st.balloons()
+                st.session_state.schema_last_df = get_schema_stats_status(schema_name)
+            except Exception as e:
+                st.error(f"❌ Error al recalcular estadísticas: {e}")
+
+    # Tabla de verificación persistente
+    df_status = st.session_state.get("schema_last_df")
+    if df_status is not None:
+        if not df_status.empty:
+            st.caption("📊 Tablas del esquema y su última fecha de análisis (LAST_ANALYZED):")
+            st.dataframe(df_status, use_container_width=True)
+        else:
+            st.info("No se encontraron tablas o no hay estadísticas registradas (LAST_ANALYZED NULL).")
+
+
 
